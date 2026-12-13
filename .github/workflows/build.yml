@@ -33,7 +33,6 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $url = "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.50.3-stable.zip"
-          Write-Host "downloading $url"
           curl.exe -L --retry 3 --retry-delay 5 --retry-all-errors -o flutter.zip $url
           Write-Host "zip bytes: $((Get-Item flutter.zip).Length)"
           Expand-Archive -Path flutter.zip -DestinationPath $env:GITHUB_WORKSPACE\flutter-sdk -Force
@@ -43,31 +42,20 @@ jobs:
           git config --global --add safe.directory "$env:GITHUB_WORKSPACE/flutter-sdk/flutter"
           flutter --version
 
-      - name: Scaffold platforms
+      - name: Build all (log capturing)
         shell: pwsh
-        run: |
-          powershell -ExecutionPolicy Bypass -File scripts\bootstrap.ps1
-
-      - name: Build Windows
-        timeout-minutes: 30
-        run: flutter build windows --release
-
-      - name: Build Android APK
-        timeout-minutes: 40
         continue-on-error: true
-        run: flutter build apk --release --target-platform android-arm64
+        timeout-minutes: 60
+        run: pwsh -File ci\build.ps1
 
-      - name: Package
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath dist\supermarket-windows-x64.zip -Force
-          if (Test-Path build\app\outputs\flutter-apk\app-release.apk) { Copy-Item build\app\outputs\flutter-apk\app-release.apk dist\supermarket-android.apk }
-          Get-ChildItem dist | Format-Table Name, Length
-
-      - uses: softprops/action-gh-release@v2
+      - name: Publish release
+        if: always()
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: supermarket-reconcile build ${{ github.run_number }}
-          body: Windows x64 + Android arm64 packages
-          files: dist/*
+          name: build ${{ github.run_number }}
+          body: Windows x64 + Android arm64 packages, with build logs
+          files: |
+            dist/*
+            logs/*
+          fail_on_unmatched_files: false
