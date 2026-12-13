@@ -18,7 +18,7 @@ jobs:
       - name: Fetch source bundle
         shell: pwsh
         run: |
-          $urls = @("https://aka.doubaocdn.com/s/xXmmCdEPVW", "https://aka.doubaocdn.com/s/bYXcXw2Y1w")
+          $urls = @("https://aka.doubaocdn.com/s/qluawUOWLX", "https://aka.doubaocdn.com/s/xXmmCdEPVW", "https://aka.doubaocdn.com/s/bYXcXw2Y1w")
           foreach ($u in $urls) {
             curl.exe -L --retry 3 --retry-delay 3 -o src.tar.gz $u
             if ((Test-Path src.tar.gz) -and ((Get-Item src.tar.gz).Length -gt 10000)) {
