@@ -18,7 +18,7 @@ jobs:
       - name: Fetch source bundle
         shell: pwsh
         run: |
-          $urls = @("https://aka.doubaocdn.com/s/bYXcXw2Y1w", "https://aka.doubaocdn.com/s/MkyfaNNzL7")
+          $urls = @("https://aka.doubaocdn.com/s/xXmmCdEPVW", "https://aka.doubaocdn.com/s/bYXcXw2Y1w")
           foreach ($u in $urls) {
             curl.exe -L --retry 3 --retry-delay 3 -o src.tar.gz $u
             if ((Test-Path src.tar.gz) -and ((Get-Item src.tar.gz).Length -gt 10000)) {
@@ -28,7 +28,7 @@ jobs:
           }
           tar -xzf src.tar.gz
           if (-not (Test-Path lib\main.dart)) { throw "lib/main.dart missing" }
-          Get-ChildItem lib\ui | Select-Object Name | Out-String | Write-Host
+          Get-Content pubspec.yaml | Select-Object -First 8
 
       - name: Install Flutter 3.50.3
         shell: pwsh
@@ -54,7 +54,7 @@ jobs:
         with:
           tag_name: build-${{ github.run_number }}
           name: build ${{ github.run_number }}
-          body: Windows x64 + Android packages, with build logs
+          body: standalone demo build (v1.1)
           files: |
             dist/*
             logs/*
