@@ -5,7 +5,7 @@ New-Item -ItemType Directory -Force dist | Out-Null
 Start-Transcript -Path logs\transcript.txt -Force
 
 Write-Host "===== pwd: $(Get-Location)"
-Write-Host "===== files:"; Get-ChildItem | Select-Object Name
+Get-ChildItem | Select-Object Name | Out-String | Write-Host
 
 function Step([string]$name, [scriptblock]$block) {
     Write-Host ""
@@ -26,15 +26,46 @@ $env:FLUTTER_SUPPRESS_ANALYTICS = "true"
 
 Step "env" {
     flutter --version
-    flutter doctor -v
     java -version
-    Get-Command java | Select-Object -ExpandProperty Source
     Write-Host "ANDROID_HOME=$env:ANDROID_HOME"
     Write-Host "ANDROID_SDK_ROOT=$env:ANDROID_SDK_ROOT"
+    Write-Host "JAVA_HOME=$env:JAVA_HOME"
 }
 
-Step "bootstrap" {
-    powershell -ExecutionPolicy Bypass -File scripts\bootstrap.ps1
+Step "scaffold" {
+    Copy-Item pubspec.yaml pubspec.keep.yaml -Force
+    if (Test-Path lib\main.dart) { Copy-Item lib\main.dart lib\main.keep.dart -Force }
+    flutter create --platforms=android,windows --org com.mubai --project-name supermarket_reconcile .
+    Copy-Item pubspec.keep.yaml pubspec.yaml -Force
+    if (Test-Path lib\main.keep.dart) { Copy-Item lib\main.keep.dart lib\main.dart -Force }
+    Write-Host "windows folder exists: $(Test-Path windows)"
+    Write-Host "android folder exists: $(Test-Path android)"
+}
+
+Step "permissions" {
+    $manifest = "android\app\src\main\AndroidManifest.xml"
+    if (Test-Path $manifest) {
+        $xml = Get-Content $manifest -Raw
+        if ($xml -notmatch "android.permission.CAMERA") {
+            $perms = @'
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+'@
+            $perms = ($perms -replace "`r`n", "`n") -replace "`n", "`r`n"
+            $perms = $perms + "`r`n    "
+            $xml = $xml -replace "<application", ($perms + "<application")
+            Set-Content $manifest $xml -Encoding UTF8 -NoNewline
+            Write-Host "permissions injected"
+        } else {
+            Write-Host "permissions already present"
+        }
+        Get-Content $manifest | Select-Object -First 30 | Out-String | Write-Host
+    } else {
+        Write-Host "AndroidManifest.xml missing"
+    }
 }
 
 Step "pubget" {
@@ -63,7 +94,7 @@ try {
     } else {
         Write-Host "apk output missing"
     }
-    Get-ChildItem dist | Format-Table Name, Length
+    Get-ChildItem dist | Select-Object Name, Length | Out-String | Write-Host
 } catch {
     Write-Host "package error: $($_.Exception.Message)"
 }
