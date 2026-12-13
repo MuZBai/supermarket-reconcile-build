@@ -3,15 +3,8 @@ New-Item -ItemType Directory -Force logs | Out-Null
 New-Item -ItemType Directory -Force dist | Out-Null
 Start-Transcript -Path logs\transcript.txt -Force
 
-Write-Host "===== pwd: $(Get-Location)"
-
 $fbin = Join-Path (Get-Location) "flutter-sdk\flutter\bin"
-if (Test-Path $fbin) {
-    $env:Path = "$fbin;$env:Path"
-    Write-Host "flutter bin: $fbin"
-} else {
-    Write-Host "flutter bin missing: $fbin"
-}
+if (Test-Path $fbin) { $env:Path = "$fbin;$env:Path" }
 if (-not $env:JAVA_HOME) {
     if ($env:JAVA_HOME_17_X64) { $env:JAVA_HOME = $env:JAVA_HOME_17_X64 }
     elseif ($env:JAVA_HOME_21_X64) { $env:JAVA_HOME = $env:JAVA_HOME_21_X64 }
@@ -39,7 +32,6 @@ function Step([string]$name, [scriptblock]$block) {
 Step "env" {
     flutter --version
     java -version
-    Write-Host "JAVA_HOME=$env:JAVA_HOME"
 }
 
 Step "scaffold" {
@@ -53,6 +45,28 @@ Step "scaffold" {
     Write-Host "platform folders ok"
 }
 
+Step "androidsdk" {
+    $root = "android\build.gradle.kts"
+    if (-not (Test-Path $root)) { throw "android/build.gradle.kts missing" }
+    $snippet = @'
+
+subprojects {
+    project.plugins.withId("com.android.library") {
+        val androidExt = project.extensions.findByName("android")
+        if (androidExt != null) {
+            try {
+                androidExt.javaClass.getMethod("setCompileSdkVersion", Int::class.java).invoke(androidExt, 36)
+            } catch (e: Exception) {
+                project.logger.lifecycle("compileSdk override failed: " + project.name)
+            }
+        }
+    }
+}
+'@
+    Add-Content -Path $root -Value $snippet -Encoding UTF8
+    Get-Content $root | Select-Object -Last 20 | Out-String | Write-Host
+}
+
 Step "gradleprops" {
     $gp = "android\gradle.properties"
     if (-not (Test-Path $gp)) { New-Item -ItemType File -Path $gp | Out-Null }
@@ -60,15 +74,12 @@ Step "gradleprops" {
         "org.gradle.parallel=false",
         "org.gradle.workers.max=2",
         "org.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=1024m",
-        "kotlin.incremental=false",
-        "kotlin.incremental.useClasspathSnapshot=false"
+        "kotlin.incremental=false"
     )
     $cur = Get-Content $gp -Raw
     foreach ($line in $extra) {
         $key = ($line -split "=")[0]
-        if ($cur -notmatch [regex]::Escape($key + "=")) {
-            Add-Content -Path $gp -Value $line
-        }
+        if ($cur -notmatch [regex]::Escape($key + "=")) { Add-Content -Path $gp -Value $line }
     }
     Get-Content $gp | Out-String | Write-Host
 }
@@ -90,37 +101,21 @@ Step "permissions" {
         $xml = $xml -replace "<application", ($perms + "<application")
         Set-Content $manifest $xml -Encoding UTF8 -NoNewline
         Write-Host "permissions injected"
-    } else {
-        Write-Host "permissions already present"
     }
 }
 
-Step "pubget" {
-    flutter pub get
-}
-
-Step "windows" {
-    flutter build windows --release
-}
-
-Step "apk" {
-    flutter build apk --release
-}
+Step "pubget" { flutter pub get }
+Step "windows" { flutter build windows --release }
+Step "apk" { flutter build apk --release }
 
 Write-Host "===== package"
 try {
     $rel = "build\windows\x64\runner\Release"
-    if (Test-Path $rel) {
-        Compress-Archive -Path "$rel\*" -DestinationPath dist\supermarket-windows-x64.zip -Force
-    } else {
-        Write-Host "windows build output missing"
-    }
+    if (Test-Path $rel) { Compress-Archive -Path "$rel\*" -DestinationPath dist\supermarket-windows-x64.zip -Force }
+    else { Write-Host "windows build output missing" }
     $apk = "build\app\outputs\flutter-apk\app-release.apk"
-    if (Test-Path $apk) {
-        Copy-Item $apk dist\supermarket-android.apk -Force
-    } else {
-        Write-Host "apk output missing"
-    }
+    if (Test-Path $apk) { Copy-Item $apk dist\supermarket-android.apk -Force }
+    else { Write-Host "apk output missing" }
     Get-ChildItem dist | Select-Object Name, Length | Out-String | Write-Host
 } catch {
     Write-Host "package error: $($_.Exception.Message)"
