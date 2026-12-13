@@ -4,7 +4,6 @@ New-Item -ItemType Directory -Force dist | Out-Null
 Start-Transcript -Path logs\transcript.txt -Force
 
 Write-Host "===== pwd: $(Get-Location)"
-Get-ChildItem | Select-Object Name | Out-String | Write-Host
 
 $fbin = Join-Path (Get-Location) "flutter-sdk\flutter\bin"
 if (Test-Path $fbin) {
@@ -38,11 +37,8 @@ function Step([string]$name, [scriptblock]$block) {
 }
 
 Step "env" {
-    Get-Command flutter | Select-Object -ExpandProperty Source
     flutter --version
-    Get-Command java | Select-Object -ExpandProperty Source
     java -version
-    Write-Host "ANDROID_HOME=$env:ANDROID_HOME"
     Write-Host "JAVA_HOME=$env:JAVA_HOME"
 }
 
@@ -55,6 +51,26 @@ Step "scaffold" {
     if (-not (Test-Path windows)) { throw "windows folder not created" }
     if (-not (Test-Path android)) { throw "android folder not created" }
     Write-Host "platform folders ok"
+}
+
+Step "gradleprops" {
+    $gp = "android\gradle.properties"
+    if (-not (Test-Path $gp)) { New-Item -ItemType File -Path $gp | Out-Null }
+    $extra = @(
+        "org.gradle.parallel=false",
+        "org.gradle.workers.max=2",
+        "org.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=1024m",
+        "kotlin.incremental=false",
+        "kotlin.incremental.useClasspathSnapshot=false"
+    )
+    $cur = Get-Content $gp -Raw
+    foreach ($line in $extra) {
+        $key = ($line -split "=")[0]
+        if ($cur -notmatch [regex]::Escape($key + "=")) {
+            Add-Content -Path $gp -Value $line
+        }
+    }
+    Get-Content $gp | Out-String | Write-Host
 }
 
 Step "permissions" {
@@ -77,7 +93,6 @@ Step "permissions" {
     } else {
         Write-Host "permissions already present"
     }
-    Get-Content $manifest | Select-Object -First 25 | Out-String | Write-Host
 }
 
 Step "pubget" {
