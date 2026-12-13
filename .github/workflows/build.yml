@@ -18,13 +18,14 @@ jobs:
       - name: Fetch source bundle
         shell: pwsh
         run: |
-          $urls = @("https://aka.doubaocdn.com/s/qluawUOWLX", "https://aka.doubaocdn.com/s/xXmmCdEPVW", "https://aka.doubaocdn.com/s/bYXcXw2Y1w")
+          $urls = @("https://aka.doubaocdn.com/s/a44wUBrVYE")
           foreach ($u in $urls) {
-            curl.exe -L --retry 3 --retry-delay 3 -o src.tar.gz $u
+            curl.exe -L --retry 3 --retry-delay 3 -o src.tar.gz  $u
             if ((Test-Path src.tar.gz) -and ((Get-Item src.tar.gz).Length -gt 10000)) { Write-Host "bundle ok from $u"; break }
           }
           tar -xzf src.tar.gz
           if (-not (Test-Path lib\main.dart)) { throw "lib/main.dart missing" }
+          Get-ChildItem lib | Select-Object Name
 
       - name: Install Flutter 3.50.3
         shell: pwsh
@@ -37,13 +38,13 @@ jobs:
           Expand-Archive -Path flutter.zip -DestinationPath $env:GITHUB_WORKSPACE\flutter-sdk -Force
           git config --global --add safe.directory "$env:GITHUB_WORKSPACE/flutter-sdk/flutter"
 
-      - name: Build all (log capturing)
+      - name: Build (log capturing)
         shell: pwsh
         continue-on-error: true
         timeout-minutes: 60
         run: pwsh -File ci\build.ps1
 
-      - name: Add runtime dll + readme to windows zip
+      - name: Add runtime dlls and readme
         if: always()
         shell: pwsh
         continue-on-error: true
@@ -68,16 +69,8 @@ jobs:
             $hit = $cand | Where-Object { $_.Name -ieq $n } | Select-Object -First 1
             if ($hit) { Copy-Item $hit.FullName (Join-Path $tmp $n) -Force; Write-Host "copied $n" } else { Write-Host "missing $n" }
           }
-          $readme = @"
-          超市对账系统 - 单机演示版
-
-          1. 解压整个文件夹，双击 supermarket_reconcile.exe 运行；不要只拷贝 exe。
-          2. 登录页点「直接进入单机演示（不用服务器）」。
-          3. 设置页可填火山引擎方舟 API Key 与模型名，用于账单识别；不填也能手动录入。
-          4. 设置页「填充演示样例数据」可一键生成 3 个月八家店样例账目。
-          5. 数据只存本机，不联网、不与其他设备同步。
-          "@
-          Set-Content (Join-Path $tmp "使用说明.txt") $readme -Encoding UTF8
+          $lines = @("超市对账系统 - 单机演示版", "", "1. 解压整个文件夹，双击 supermarket_reconcile.exe 运行；不要只拷贝 exe。", "2. 登录页点【直接进入单机演示（不用服务器）】。", "3. 设置页可填火山引擎方舟 API Key 与模型名，用于账单识别；不填也能手动录入。", "4. 设置页【填充演示样例数据】可一键生成 3 个月八家店样例账目。", "5. 数据只存本机，不联网、不与其他设备同步。")
+          Set-Content (Join-Path $tmp "使用说明.txt") ($lines -join "`r`n") -Encoding UTF8
           Remove-Item $zip -Force
           Compress-Archive -Path "$tmp\*" -DestinationPath $zip -Force
           Get-ChildItem $tmp | Select-Object Name, Length | Format-Table
