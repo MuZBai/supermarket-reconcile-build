@@ -1,0 +1,57 @@
+name: build
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch source bundle
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://aka.doubaocdn.com/s/MkyfaNNzL7" -OutFile src.tar.gz
+          tar -xzf src.tar.gz
+          Get-ChildItem
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Flutter version
+        run: flutter --version
+
+      - name: Scaffold platforms
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts\bootstrap.ps1
+
+      - name: Build Windows
+        run: flutter build windows --release
+
+      - name: Build Android APK
+        continue-on-error: true
+        run: flutter build apk --release --target-platform android-arm64
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath dist\supermarket-windows-x64.zip -Force
+          if (Test-Path build\app\outputs\flutter-apk\app-release.apk) { Copy-Item build\app\outputs\flutter-apk\app-release.apk dist\supermarket-android.apk }
+          Get-ChildItem dist
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0-${{ github.run_number }}
+          name: 超市对账 构建产物 ${{ github.run_number }}
+          body: 自动构建：Windows 安装包 + Android APK
+          files: dist/*
