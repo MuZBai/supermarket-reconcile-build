@@ -34,6 +34,16 @@ Step "env" {
     java -version
 }
 
+Step "pubspec" {
+    $p = Get-Content pubspec.yaml -Raw
+    if ($p -match "file_picker") {
+        $p = $p -replace "file_picker:\s*\^?[0-9][^\r\n]*", "file_picker: ^13.6.1"
+        Set-Content pubspec.yaml $p -Encoding UTF8 -NoNewline
+        Write-Host "file_picker version bumped"
+    }
+    Get-Content pubspec.yaml | Select-String -Pattern "file_picker" | Out-String | Write-Host
+}
+
 Step "scaffold" {
     Copy-Item pubspec.yaml pubspec.keep.yaml -Force
     if (Test-Path lib\main.dart) { Copy-Item lib\main.dart lib\main.keep.dart -Force }
@@ -43,28 +53,6 @@ Step "scaffold" {
     if (-not (Test-Path windows)) { throw "windows folder not created" }
     if (-not (Test-Path android)) { throw "android folder not created" }
     Write-Host "platform folders ok"
-}
-
-Step "androidsdk" {
-    $root = "android\build.gradle.kts"
-    if (-not (Test-Path $root)) { throw "android/build.gradle.kts missing" }
-    $snippet = @'
-
-subprojects {
-    project.plugins.withId("com.android.library") {
-        val androidExt = project.extensions.findByName("android")
-        if (androidExt != null) {
-            try {
-                androidExt.javaClass.getMethod("setCompileSdkVersion", Int::class.java).invoke(androidExt, 36)
-            } catch (e: Exception) {
-                project.logger.lifecycle("compileSdk override failed: " + project.name)
-            }
-        }
-    }
-}
-'@
-    Add-Content -Path $root -Value $snippet -Encoding UTF8
-    Get-Content $root | Select-Object -Last 20 | Out-String | Write-Host
 }
 
 Step "gradleprops" {
