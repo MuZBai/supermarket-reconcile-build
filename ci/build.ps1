@@ -1,4 +1,3 @@
-# CI 构建脚本：全流程日志落盘，任何一步失败都不中断，便于排查
 $ErrorActionPreference = 'Continue'
 New-Item -ItemType Directory -Force logs | Out-Null
 New-Item -ItemType Directory -Force dist | Out-Null
@@ -7,6 +6,21 @@ Start-Transcript -Path logs\transcript.txt -Force
 Write-Host "===== pwd: $(Get-Location)"
 Get-ChildItem | Select-Object Name | Out-String | Write-Host
 
+$fbin = Join-Path (Get-Location) "flutter-sdk\flutter\bin"
+if (Test-Path $fbin) {
+    $env:Path = "$fbin;$env:Path"
+    Write-Host "flutter bin: $fbin"
+} else {
+    Write-Host "flutter bin missing: $fbin"
+}
+if (-not $env:JAVA_HOME) {
+    if ($env:JAVA_HOME_17_X64) { $env:JAVA_HOME = $env:JAVA_HOME_17_X64 }
+    elseif ($env:JAVA_HOME_21_X64) { $env:JAVA_HOME = $env:JAVA_HOME_21_X64 }
+}
+$env:CI = "true"
+$env:FLUTTER_SUPPRESS_ANALYTICS = "true"
+
+$script:failed = @()
 function Step([string]$name, [scriptblock]$block) {
     Write-Host ""
     Write-Host "===== STEP START: $name"
@@ -14,21 +28,21 @@ function Step([string]$name, [scriptblock]$block) {
         & $block 2>&1 | ForEach-Object { Write-Host $_ }
     } catch {
         Write-Host "===== STEP EXCEPTION: $name -> $($_.Exception.Message)"
+        $script:failed += $name
     }
     $code = $LASTEXITCODE
     Write-Host "===== STEP END: $name exit=$code"
     Add-Content -Path logs\summary.txt -Value "$name exit=$code"
+    if ($code -ne 0) { $script:failed += $name }
     $global:LASTEXITCODE = 0
 }
 
-$env:CI = "true"
-$env:FLUTTER_SUPPRESS_ANALYTICS = "true"
-
 Step "env" {
+    Get-Command flutter | Select-Object -ExpandProperty Source
     flutter --version
+    Get-Command java | Select-Object -ExpandProperty Source
     java -version
     Write-Host "ANDROID_HOME=$env:ANDROID_HOME"
-    Write-Host "ANDROID_SDK_ROOT=$env:ANDROID_SDK_ROOT"
     Write-Host "JAVA_HOME=$env:JAVA_HOME"
 }
 
@@ -38,34 +52,32 @@ Step "scaffold" {
     flutter create --platforms=android,windows --org com.mubai --project-name supermarket_reconcile .
     Copy-Item pubspec.keep.yaml pubspec.yaml -Force
     if (Test-Path lib\main.keep.dart) { Copy-Item lib\main.keep.dart lib\main.dart -Force }
-    Write-Host "windows folder exists: $(Test-Path windows)"
-    Write-Host "android folder exists: $(Test-Path android)"
+    if (-not (Test-Path windows)) { throw "windows folder not created" }
+    if (-not (Test-Path android)) { throw "android folder not created" }
+    Write-Host "platform folders ok"
 }
 
 Step "permissions" {
     $manifest = "android\app\src\main\AndroidManifest.xml"
-    if (Test-Path $manifest) {
-        $xml = Get-Content $manifest -Raw
-        if ($xml -notmatch "android.permission.CAMERA") {
-            $perms = @'
+    if (-not (Test-Path $manifest)) { throw "AndroidManifest.xml missing" }
+    $xml = Get-Content $manifest -Raw
+    if ($xml -notmatch "android.permission.CAMERA") {
+        $perms = @'
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 '@
-            $perms = ($perms -replace "`r`n", "`n") -replace "`n", "`r`n"
-            $perms = $perms + "`r`n    "
-            $xml = $xml -replace "<application", ($perms + "<application")
-            Set-Content $manifest $xml -Encoding UTF8 -NoNewline
-            Write-Host "permissions injected"
-        } else {
-            Write-Host "permissions already present"
-        }
-        Get-Content $manifest | Select-Object -First 30 | Out-String | Write-Host
+        $nl = [Environment]::NewLine
+        $perms = (($perms -replace "`r`n", "`n") -replace "`n", $nl) + $nl + "    "
+        $xml = $xml -replace "<application", ($perms + "<application")
+        Set-Content $manifest $xml -Encoding UTF8 -NoNewline
+        Write-Host "permissions injected"
     } else {
-        Write-Host "AndroidManifest.xml missing"
+        Write-Host "permissions already present"
     }
+    Get-Content $manifest | Select-Object -First 25 | Out-String | Write-Host
 }
 
 Step "pubget" {
@@ -77,7 +89,7 @@ Step "windows" {
 }
 
 Step "apk" {
-    flutter build apk --release --target-platform android-arm64
+    flutter build apk --release
 }
 
 Write-Host "===== package"
@@ -99,5 +111,7 @@ try {
     Write-Host "package error: $($_.Exception.Message)"
 }
 
+Write-Host "===== failed steps: $($script:failed -join ', ')"
 Stop-Transcript
+if ($script:failed -contains "windows") { exit 1 }
 exit 0
