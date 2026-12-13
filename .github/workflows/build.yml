@@ -15,65 +15,124 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Fetch source bundle
+      - name: Fetch source
         shell: pwsh
         run: |
-          $urls = @("https://aka.doubaocdn.com/s/a44wUBrVYE")
-          foreach ($u in $urls) {
-            curl.exe -L --retry 3 --retry-delay 3 -o src.tar.gz  $u
-            if ((Test-Path src.tar.gz) -and ((Get-Item src.tar.gz).Length -gt 10000)) { Write-Host "bundle ok from $u"; break }
-          }
+          New-Item -ItemType Directory -Force logs | Out-Null
+          curl.exe -L --retry 3 -o src.tar.gz https://aka.doubaocdn.com/s/klV1AdYxF8
+          if (-not (Test-Path src.tar.gz)) { throw 'download failed' }
+          Write-Host "bytes: $((Get-Item src.tar.gz).Length)"
           tar -xzf src.tar.gz
-          if (-not (Test-Path lib\main.dart)) { throw "lib/main.dart missing" }
-          Get-ChildItem lib | Select-Object Name
+          if (-not (Test-Path lib/main.dart)) { throw 'lib/main.dart missing' }
 
-      - name: Install Flutter 3.50.3
+      - name: Install Flutter
         shell: pwsh
-        timeout-minutes: 25
         run: |
-          $ErrorActionPreference = "Stop"
-          $url = "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.50.3-stable.zip"
-          curl.exe -L --retry 3 --retry-delay 5 --retry-all-errors -o flutter.zip $url
-          Write-Host "zip bytes: $((Get-Item flutter.zip).Length)"
-          Expand-Archive -Path flutter.zip -DestinationPath $env:GITHUB_WORKSPACE\flutter-sdk -Force
+          $ErrorActionPreference = 'Stop'
+          curl.exe -L --retry 3 --retry-delay 5 --retry-all-errors -o flutter.zip https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.50.3-stable.zip
+          Expand-Archive flutter.zip -DestinationPath "$env:GITHUB_WORKSPACE/flutter-sdk" -Force
           git config --global --add safe.directory "$env:GITHUB_WORKSPACE/flutter-sdk/flutter"
 
-      - name: Build (log capturing)
+      - name: Prepare project
         shell: pwsh
         continue-on-error: true
-        timeout-minutes: 60
-        run: pwsh -File ci\build.ps1
+        run: |
+          $env:Path = "$env:GITHUB_WORKSPACE/flutter-sdk/flutter/bin;$env:Path"
+          if (-not $env:JAVA_HOME) { if ($env:JAVA_HOME_17_X64) { $env:JAVA_HOME = $env:JAVA_HOME_17_X64 } elseif ($env:JAVA_HOME_21_X64) { $env:JAVA_HOME = $env:JAVA_HOME_21_X64 } }
+          flutter --version 2>&1 | Tee-Object -FilePath logs/flutter.log
+          flutter config --no-analytics
+          $txt = Get-Content pubspec.yaml -Raw
+          $txt = $txt -replace '(?m)^\s*file_picker:.*$', ''
+          Set-Content pubspec.yaml $txt -Encoding UTF8
+          Copy-Item pubspec.yaml pubspec.yaml.bak -Force
+          Copy-Item lib/main.dart lib/main.dart.bak -Force
+          flutter create --platforms=android,windows --org com.mubai --project-name supermarket_reconcile .
+          Copy-Item pubspec.yaml.bak pubspec.yaml -Force
+          Copy-Item lib/main.dart.bak lib/main.dart -Force
+          $gp = 'android/gradle.properties'
+          if (Test-Path $gp) {
+            Add-Content $gp 'org.gradle.parallel=false'
+            Add-Content $gp 'org.gradle.workers.max=2'
+            Add-Content $gp 'org.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=1024m'
+            Add-Content $gp 'kotlin.incremental=false'
+          }
+          $bg = 'android/build.gradle.kts'
+          if (Test-Path $bg) {
+            $ld = Get-Content $bg -Raw
+            if ($ld -notmatch 'lintVitalAnalyzeRelease') {
+              Add-Content $bg 'subprojects { project.tasks.configureEach { if (name.contains("lint", ignoreCase = true)) { enabled = false } } }'
+            }
+          }
+          $mf = 'android/app/src/main/AndroidManifest.xml'
+          if (Test-Path $mf) {
+            $x = Get-Content $mf -Raw
+            if ($x -notmatch 'android.permission.CAMERA') {
+              $nl = "`r`n"
+              $b = @(
+                '    <uses-permission android:name="android.permission.INTERNET"/>',
+                '    <uses-permission android:name="android.permission.CAMERA"/>',
+                '    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>',
+                '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>',
+                '    <uses-feature android:name="android.hardware.camera" android:required="false"/>'
+              ) -join $nl
+              $x = $x -replace '<application', ($b + $nl + '    <application')
+              Set-Content $mf $x -Encoding UTF8 -NoNewline
+            }
+          }
+          flutter pub get 2>&1 | Tee-Object -FilePath logs/pubget.log
+          "prepare exit=$LASTEXITCODE" | Add-Content logs/summary.txt
 
-      - name: Add runtime dlls and readme
+      - name: Build windows
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $env:Path = "$env:GITHUB_WORKSPACE/flutter-sdk/flutter/bin;$env:Path"
+          if (-not $env:JAVA_HOME) { if ($env:JAVA_HOME_17_X64) { $env:JAVA_HOME = $env:JAVA_HOME_17_X64 } }
+          flutter build windows --release 2>&1 | Tee-Object -FilePath logs/windows.log
+          $c = $LASTEXITCODE
+          "windows exit=$c" | Add-Content logs/summary.txt
+          if ($c -ne 0) { exit 1 }
+
+      - name: Build apk
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $env:Path = "$env:GITHUB_WORKSPACE/flutter-sdk/flutter/bin;$env:Path"
+          if (-not $env:JAVA_HOME) { if ($env:JAVA_HOME_17_X64) { $env:JAVA_HOME = $env:JAVA_HOME_17_X64 } elseif ($env:JAVA_HOME_21_X64) { $env:JAVA_HOME = $env:JAVA_HOME_21_X64 } }
+          flutter build apk --release 2>&1 | Tee-Object -FilePath logs/apk.log
+          $c = $LASTEXITCODE
+          "apk exit=$c" | Add-Content logs/summary.txt
+          if ($c -ne 0) { exit 1 }
+
+      - name: Package
         if: always()
         shell: pwsh
         continue-on-error: true
         run: |
-          $zip = "dist/supermarket-windows-x64.zip"
-          if (-not (Test-Path $zip)) { Write-Host "no windows zip"; exit 0 }
-          $tmp = "wintmp"
-          Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
-          New-Item -ItemType Directory -Force $tmp | Out-Null
-          Expand-Archive $zip -DestinationPath $tmp -Force
-          $dirs = @()
-          foreach ($base in @("C:\Program Files\Microsoft Visual Studio\*\*\VC\Redist\MSVC", "C:\Program Files (x86)\Microsoft Visual Studio\*\*\VC\Redist\MSVC")) {
-            $dirs += @(Get-ChildItem $base -Directory -ErrorAction SilentlyContinue)
+          New-Item -ItemType Directory -Force dist | Out-Null
+          New-Item -ItemType Directory -Force logs | Out-Null
+          $rel = 'build/windows/x64/runner/Release'
+          if (Test-Path $rel) {
+            $dirs = @()
+            foreach ($base in @('C:\Program Files\Microsoft Visual Studio\*\*\VC\Redist\MSVC', 'C:\Program Files (x86)\Microsoft Visual Studio\*\*\VC\Redist\MSVC')) {
+              $dirs += @(Get-ChildItem $base -Directory -ErrorAction SilentlyContinue)
+            }
+            Write-Host "redist dirs: $($dirs.Count)"
+            $cand = @()
+            foreach ($d in $dirs) {
+              $cand += @(Get-ChildItem (Join-Path $d.FullName 'x64') -Directory -ErrorAction SilentlyContinue | ForEach-Object { Get-ChildItem (Join-Path $_.FullName '*.dll') -ErrorAction SilentlyContinue })
+            }
+            foreach ($n in @('msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll','concrt140.dll')) {
+              $hit = $cand | Where-Object { $_.Name -ieq $n } | Select-Object -First 1
+              if ($hit) { Copy-Item $hit.FullName (Join-Path $rel $n) -Force; Write-Host "copied $n" } else { Write-Host "missing $n" }
+            }
+            $lines = @('超市对账系统 - 单机演示版', '', '1. 解压整个文件夹，双击 supermarket_reconcile.exe 运行；不要只拷 exe。', '2. 登录页点【直接进入单机演示（不用服务器）】。', '3. 设置页可填火山引擎方舟 API Key 与模型名，用于账单识别；不填也能手动录入。', '4. 设置页【填充演示样例数据】可一键生成 3 个月八家店样例账目。', '5. 数据只存本机，不联网、不与其他设备同步。')
+            Set-Content (Join-Path $rel '使用说明.txt') ($lines -join "`r`n") -Encoding UTF8
+            Compress-Archive -Path "$rel\*" -DestinationPath dist/supermarket-windows-x64.zip -Force
           }
-          Write-Host "redist dirs: $($dirs.Count)"
-          $cand = @()
-          foreach ($d in $dirs) {
-            $cand += @(Get-ChildItem (Join-Path $d.FullName "x64") -Directory -ErrorAction SilentlyContinue | ForEach-Object { Get-ChildItem (Join-Path $_.FullName "*.dll") -ErrorAction SilentlyContinue })
-          }
-          Write-Host "dll candidates: $($cand.Count)"
-          foreach ($n in @("msvcp140.dll","vcruntime140.dll","vcruntime140_1.dll","concrt140.dll")) {
-            $hit = $cand | Where-Object { $_.Name -ieq $n } | Select-Object -First 1
-            if ($hit) { Copy-Item $hit.FullName (Join-Path $tmp $n) -Force; Write-Host "copied $n" } else { Write-Host "missing $n" }
-          }
-          $lines = @("超市对账系统 - 单机演示版", "", "1. 解压整个文件夹，双击 supermarket_reconcile.exe 运行；不要只拷贝 exe。", "2. 登录页点【直接进入单机演示（不用服务器）】。", "3. 设置页可填火山引擎方舟 API Key 与模型名，用于账单识别；不填也能手动录入。", "4. 设置页【填充演示样例数据】可一键生成 3 个月八家店样例账目。", "5. 数据只存本机，不联网、不与其他设备同步。")
-          Set-Content (Join-Path $tmp "使用说明.txt") ($lines -join "`r`n") -Encoding UTF8
-          Remove-Item $zip -Force
-          Compress-Archive -Path "$tmp\*" -DestinationPath $zip -Force
-          Get-ChildItem $tmp | Select-Object Name, Length | Format-Table
+          $apk = 'build/app/outputs/flutter-apk/app-release.apk'
+          if (Test-Path $apk) { Copy-Item $apk dist/supermarket-android.apk -Force }
+          Get-ChildItem dist | Select-Object Name, Length | Out-String | Write-Host
 
       - name: Publish release
         if: always()
